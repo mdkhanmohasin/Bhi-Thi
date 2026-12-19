@@ -3,14 +3,22 @@ package com.bhithi.assistant
 import android.Manifest
 import android.app.AlertDialog
 import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.graphics.Color
+import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
+import android.os.IBinder
 import android.os.Looper
 import android.provider.AlarmClock
 import android.provider.ContactsContract
@@ -22,11 +30,16 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.WindowManager
 import android.widget.*
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import org.json.JSONArray
 import org.json.JSONObject
@@ -37,6 +50,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
 import kotlin.concurrent.thread
+import kotlin.math.abs
 
 class BhiThiNotificationService : NotificationListenerService() {
     companion object {
@@ -67,17 +81,146 @@ class BhiThiNotificationService : NotificationListenerService() {
     }
 }
 
+class BhiThiFloatingService : Service() {
+    private var windowManager: WindowManager? = null
+    private var floatingView: TextView? = null
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        startPersistentNotification()
+        showFloatingBubble()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (floatingView == null) showFloatingBubble()
+        return START_STICKY
+    }
+
+    private fun startPersistentNotification() {
+        val channelId = "bhithi_live_channel"
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val channel = NotificationChannel(channelId, "Bhi Thi Shortcut", NotificationManager.IMPORTANCE_LOW)
+        nm.createNotificationChannel(channel)
+
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra("auto_listen", true)
+        }
+        val pending = PendingIntent.getActivity(
+            this, 0, openIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notif = NotificationCompat.Builder(this, channelId)
+            .setContentTitle("Bhi Thi চালু আছে")
+            .setContentText("কথা বলতে এখানে বা ফ্লোটিং বাটনে ট্যাপ করুন")
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setOngoing(true)
+            .setContentIntent(pending)
+            .build()
+
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(1001, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(1001, notif)
+        }
+    }
+
+    private fun showFloatingBubble() {
+        if (!Settings.canDrawOverlays(this) || floatingView != null) return
+        windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+
+        val bubble = TextView(this).apply {
+            text = "🎙️"
+            textSize = 24f
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#2563EB"))
+                setStroke(4, Color.parseColor("#93C5FD"))
+            }
+        }
+
+        val params = WindowManager.LayoutParams(
+            145, 145,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = 40
+            y = 450
+        }
+
+        var initialX = 0
+        var initialY = 0
+        var downX = 0f
+        var downY = 0f
+
+        bubble.setOnTouchListener { _, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    initialX = params.x
+                    initialY = params.y
+                    downX = event.rawX
+                    downY = event.rawY
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    params.x = initialX + (event.rawX - downX).toInt()
+                    params.y = initialY + (event.rawY - downY).toInt()
+                    windowManager?.updateViewLayout(bubble, params)
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (abs(event.rawX - downX) < 15 && abs(event.rawY - downY) < 15) {
+                        val i = Intent(this, MainActivity::class.java).apply {
+                            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                            putExtra("auto_listen", true)
+                        }
+                        startActivity(i)
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+
+        windowManager?.addView(bubble, params)
+        floatingView = bubble
+    }
+
+    override fun onDestroy() {
+        floatingView?.let { windowManager?.removeView(it) }
+        floatingView = null
+        super.onDestroy()
+    }
+}
+
 class MainActivity : AppCompatActivity() {
 
     private lateinit var chatLayout: LinearLayout
     private lateinit var scrollView: ScrollView
     private lateinit var inputBox: EditText
     private lateinit var micBtn: Button
+    private lateinit var voiceModeBtn: Button
     private var tts: TextToSpeech? = null
+    private var ttsReady = false
+    private var ttsMissingBengali = false
     private var speechRecognizer: SpeechRecognizer? = null
+    private var isVoiceMode = false
+    private var silentRetries = 0
     private val history = mutableListOf<Pair<String, String>>()
 
     private val prefs by lazy { getSharedPreferences("bhithi_prefs", Context.MODE_PRIVATE) }
+
+    private val voiceFallbackLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        if (res.resultCode == RESULT_OK) {
+            val spoken = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim()
+            if (!spoken.isNullOrEmpty()) handleUserMessage(spoken)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -85,14 +228,33 @@ class MainActivity : AppCompatActivity() {
         initVoice()
         requestNeededPermissions()
 
-        if (getApiKey().isEmpty()) {
-            addBubble("স্বাগতম! আমি Bhi Thi। শুরু করতে উপরের ⚙️ সেটিংস বাটনে চাপ দিয়ে আপনার Gemini API Key সেভ করুন।", false)
-        } else {
-            addBubble("হ্যালো! আমি Bhi Thi। বলুন, আজ কী সাহায্য করতে পারি?", false)
+        if (prefs.getBoolean("floating_on", false) && Settings.canDrawOverlays(this)) {
+            startFloatingService()
         }
 
-        if (intent?.action == Intent.ACTION_ASSIST || intent?.action == Intent.ACTION_VOICE_COMMAND) {
-            Handler(Looper.getMainLooper()).postDelayed({ startListening() }, 500)
+        if (getApiKey().isEmpty()) {
+            addBubble("স্বাগতম! আমি Bhi Thi। শুরু করতে ⚙️ সেটিংস বাটনে চাপ দিয়ে আপনার Gemini API Key সেভ করুন।", false)
+        } else {
+            addBubble("হ্যালো! আমি Bhi Thi। কথা বলতে '📞 লাইভ' বা '🎤' চাপুন।", false)
+        }
+
+        handleIncomingIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(i: Intent?) {
+        val shouldListen = i?.getBooleanExtra("auto_listen", false) == true ||
+                i?.action == Intent.ACTION_ASSIST ||
+                i?.action == Intent.ACTION_VOICE_COMMAND
+        if (shouldListen) {
+            isVoiceMode = true
+            updateVoiceBtnUI()
+            Handler(Looper.getMainLooper()).postDelayed({ startListening() }, 450)
         }
     }
 
@@ -105,25 +267,49 @@ class MainActivity : AppCompatActivity() {
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(36, 48, 36, 28)
+            setPadding(28, 44, 24, 24)
             setBackgroundColor(Color.parseColor("#1E293B"))
         }
 
         val title = TextView(this).apply {
-            text = "Bhi Thi • AI Assistant"
+            text = "Bhi Thi"
             textSize = 20f
             setTextColor(Color.WHITE)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
 
+        voiceModeBtn = Button(this).apply {
+            text = "📞 লাইভ"
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#334155"))
+            val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            lp.marginEnd = 10
+            layoutParams = lp
+            setOnClickListener {
+                isVoiceMode = !isVoiceMode
+                updateVoiceBtnUI()
+                if (isVoiceMode) {
+                    silentRetries = 0
+                    startListening()
+                } else {
+                    speechRecognizer?.cancel()
+                    tts?.stop()
+                    micBtn.text = "🎤"
+                }
+            }
+        }
+
         val settingsBtn = Button(this).apply {
             text = "⚙️ সেটিংস"
+            textSize = 13f
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.parseColor("#334155"))
             setOnClickListener { showSettingsDialog() }
         }
 
         header.addView(title)
+        header.addView(voiceModeBtn)
         header.addView(settingsBtn)
 
         scrollView = ScrollView(this).apply {
@@ -161,7 +347,10 @@ class MainActivity : AppCompatActivity() {
             val lp = LinearLayout.LayoutParams(130, LinearLayout.LayoutParams.WRAP_CONTENT)
             lp.marginStart = 12
             layoutParams = lp
-            setOnClickListener { startListening() }
+            setOnClickListener {
+                silentRetries = 0
+                startListening()
+            }
         }
 
         val sendBtn = Button(this).apply {
@@ -189,6 +378,11 @@ class MainActivity : AppCompatActivity() {
         root.addView(scrollView)
         root.addView(bottomBar)
         setContentView(root)
+    }
+
+    private fun updateVoiceBtnUI() {
+        voiceModeBtn.text = if (isVoiceMode) "🔴 লাইভ অন" else "📞 লাইভ"
+        voiceModeBtn.setBackgroundColor(Color.parseColor(if (isVoiceMode) "#DC2626" else "#334155"))
     }
 
     private fun addBubble(message: String, isUser: Boolean) {
@@ -219,26 +413,60 @@ class MainActivity : AppCompatActivity() {
     private fun initVoice() {
         tts = TextToSpeech(this) { status ->
             if (status == TextToSpeech.SUCCESS) {
-                val res = tts?.setLanguage(Locale("bn", "BD"))
+                ttsReady = true
+                var res = tts?.setLanguage(Locale("bn", "BD"))
                 if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    res = tts?.setLanguage(Locale("bn", "IN"))
+                }
+                if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    ttsMissingBengali = true
                     tts?.language = Locale.US
                 }
+                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {}
+                    override fun onDone(utteranceId: String?) {
+                        if (isVoiceMode && utteranceId == "bhithi_tts") {
+                            runOnUiThread {
+                                Handler(Looper.getMainLooper()).postDelayed({
+                                    if (isVoiceMode) startListening()
+                                }, 350)
+                            }
+                        }
+                    }
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) {}
+                })
             }
         }
+
         if (SpeechRecognizer.isRecognitionAvailable(this)) {
             speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this)
             speechRecognizer?.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) { micBtn.text = "🔴" }
-                override fun onBeginningOfSpeech() {}
+                override fun onBeginningOfSpeech() { silentRetries = 0 }
                 override fun onRmsChanged(rmsdB: Float) {}
                 override fun onBufferReceived(buffer: ByteArray?) {}
                 override fun onEndOfSpeech() { micBtn.text = "🎤" }
                 override fun onError(error: Int) {
                     micBtn.text = "🎤"
-                    Toast.makeText(this@MainActivity, "ভয়েস বুঝতে পারিনি, আবার বলুন", Toast.LENGTH_SHORT).show()
+                    if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                        if (isVoiceMode && silentRetries < 2) {
+                            silentRetries++
+                            Handler(Looper.getMainLooper()).postDelayed({
+                                if (isVoiceMode) startListening()
+                            }, 500)
+                        } else if (isVoiceMode) {
+                            isVoiceMode = false
+                            updateVoiceBtnUI()
+                            Toast.makeText(this@MainActivity, "কথা শোনা যায়নি, কথা বলতে আবার 🎤 চাপুন", Toast.LENGTH_SHORT).show()
+                        }
+                    } else {
+                        launchVoiceFallback()
+                    }
                 }
                 override fun onResults(results: Bundle?) {
                     micBtn.text = "🎤"
+                    silentRetries = 0
                     val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     val spoken = list?.firstOrNull()?.trim() ?: return
                     handleUserMessage(spoken)
@@ -260,12 +488,31 @@ class MainActivity : AppCompatActivity() {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "bn-BD")
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
         }
-        speechRecognizer?.startListening(intent)
+        if (speechRecognizer != null) {
+            speechRecognizer?.startListening(intent)
+        } else {
+            launchVoiceFallback()
+        }
+    }
+
+    private fun launchVoiceFallback() {
+        try {
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "bn-BD")
+                putExtra(RecognizerIntent.EXTRA_PROMPT, "Bhi Thi শুনছে, বলুন...")
+            }
+            voiceFallbackLauncher.launch(intent)
+        } catch (_: Exception) {
+            Toast.makeText(this, "ফোনে Google Voice Typing চালু করুন", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun speak(text: String) {
         val clean = text.replace("*", "").replace("#", "").trim()
-        tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "bhithi_tts")
+        if (ttsReady && clean.isNotEmpty()) {
+            tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "bhithi_tts")
+        }
     }
 
     private fun handleUserMessage(userText: String) {
@@ -285,6 +532,11 @@ class MainActivity : AppCompatActivity() {
             val displayReply = reply.replace(cmdRegex, "").trim()
 
             runOnUiThread {
+                val willLeaveApp = match != null && !reply.contains("\"read_messages\"")
+                if (willLeaveApp && isVoiceMode) {
+                    isVoiceMode = false
+                    updateVoiceBtnUI()
+                }
                 if (displayReply.isNotEmpty()) {
                     addBubble(displayReply, false)
                     speak(displayReply)
@@ -300,7 +552,7 @@ class MainActivity : AppCompatActivity() {
 
         val sysPrompt = """
             তোমার নাম Bhi Thi (ভীথি)। তুমি ব্যবহারকারীর ব্যক্তিগত অ্যান্ড্রয়েড AI অ্যাসিস্ট্যান্ট।
-            সবসময় বাংলায় সংক্ষিপ্ত, বুদ্ধিদীপ্ত ও সরাসরি উত্তর দেবে।
+            সবসময় বাংলায় সংক্ষিপ্ত, আন্তরিক ও সরাসরি উত্তর দেবে (যেহেতু তোমার উত্তর কথায় পড়ে শোনানো হয়, তাই ছোট ও সহজ বাক্যে বলবে)।
             ব্যবহারকারী যদি ফোনের কোনো কাজ করতে বলে, তবে সংক্ষিপ্ত উত্তরের একদম শেষে নিচের ফরম্যাটে একটি JSON কমান্ড দেবে:
             - সাধারণ কল করতে: <cmd>{"action":"call","target":"কন্টাক্টের নাম বা নম্বর"}</cmd>
             - WhatsApp কল করতে: <cmd>{"action":"whatsapp_call","target":"কন্টাক্টের নাম বা নম্বর"}</cmd>
@@ -310,7 +562,7 @@ class MainActivity : AppCompatActivity() {
             সাধারণ প্রশ্ন বা পরামর্শ চাইলে কোনো <cmd> দেবে না।
         """.trimIndent()
 
-        val models = listOf("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen")
+        val models = listOf("gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite")
         for (model in models) {
             try {
                 val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey")
@@ -354,7 +606,7 @@ class MainActivity : AppCompatActivity() {
                     val answer = sb.toString().trim()
                     history.add("model" to answer)
                     return answer
-                } else if (code == 404) {
+                } else if (code in listOf(404, 429, 500, 503)) {
                     continue
                 } else {
                     return "API সমস্যা হয়েছে ($code)। আপনার API Key চেক করুন।"
@@ -363,7 +615,7 @@ class MainActivity : AppCompatActivity() {
                 if (model == models.last()) return "নেটওয়ার্ক সমস্যা: ${e.localizedMessage}"
             }
         }
-        return "দুঃখিত, উত্তর পাওয়া যায়নি।"
+        return "সার্ভার এখন ব্যস্ত আছে, কিছুক্ষণ পর আবার বলুন।"
     }
 
     private fun executeCommand(jsonStr: String) {
@@ -506,6 +758,11 @@ class MainActivity : AppCompatActivity() {
         speak(resultText)
     }
 
+    private fun startFloatingService() {
+        val intent = Intent(this, BhiThiFloatingService::class.java)
+        ContextCompat.startForegroundService(this, intent)
+    }
+
     private fun showSettingsDialog() {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -515,17 +772,52 @@ class MainActivity : AppCompatActivity() {
             hint = "এখানে Gemini API Key পেস্ট করুন"
             setText(getApiKey())
         }
+
+        val isFloatingOn = prefs.getBoolean("floating_on", false)
+        val floatingBtn = Button(this).apply {
+            text = if (isFloatingOn) "🟢 ফ্লোটিং শর্টকাট বাটন: বন্ধ করুন" else "🟢 ফ্লোটিং শর্টকাট বাটন: চালু করুন"
+            setOnClickListener {
+                if (!Settings.canDrawOverlays(this@MainActivity)) {
+                    Toast.makeText(this@MainActivity, "Bhi Thi-এর Display over other apps চালু করুন", Toast.LENGTH_LONG).show()
+                    startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                } else {
+                    val next = !prefs.getBoolean("floating_on", false)
+                    prefs.edit().putBoolean("floating_on", next).apply()
+                    if (next) {
+                        startFloatingService()
+                        text = "🟢 ফ্লোটিং শর্টকাট বাটন: বন্ধ করুন"
+                    } else {
+                        stopService(Intent(this@MainActivity, BhiThiFloatingService::class.java))
+                        text = "🟢 ফ্লোটিং শর্টকাট বাটন: চালু করুন"
+                    }
+                }
+            }
+        }
+
         val assistBtn = Button(this).apply {
-            text = "১. ডিফল্ট অ্যাসিস্ট্যান্ট সেট করুন"
+            text = "২. ডিফল্ট অ্যাসিস্ট্যান্ট সেট করুন"
             setOnClickListener { startActivity(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)) }
         }
         val notifBtn = Button(this).apply {
-            text = "২. মেসেজ পড়ার পারমিশন (Notification)"
+            text = "৩. মেসেজ পড়ার পারমিশন (Notification)"
             setOnClickListener { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
         }
+        val ttsBtn = Button(this).apply {
+            text = if (ttsMissingBengali) "⚠️ ৪. বাংলা ভয়েস প্যাক ডাউনলোড করুন" else "৪. ভয়েস / TTS সেটিংস চেক করুন"
+            setOnClickListener {
+                try {
+                    startActivity(Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA))
+                } catch (_: Exception) {
+                    startActivity(Intent("com.android.settings.TTS_SETTINGS"))
+                }
+            }
+        }
+
         layout.addView(keyInput)
+        layout.addView(floatingBtn)
         layout.addView(assistBtn)
         layout.addView(notifBtn)
+        layout.addView(ttsBtn)
 
         AlertDialog.Builder(this)
             .setTitle("Bhi Thi সেটিংস")
@@ -541,12 +833,15 @@ class MainActivity : AppCompatActivity() {
     private fun getApiKey(): String = prefs.getString("api_key", "") ?: ""
 
     private fun requestNeededPermissions() {
-        val perms = arrayOf(
+        val perms = mutableListOf(
             Manifest.permission.RECORD_AUDIO,
             Manifest.permission.CALL_PHONE,
             Manifest.permission.READ_CONTACTS,
             Manifest.permission.READ_SMS
         )
+        if (Build.VERSION.SDK_INT >= 33) {
+            perms.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
         val missing = perms.filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
         if (missing.isNotEmpty()) ActivityCompat.requestPermissions(this, missing.toTypedArray(), 101)
     }
