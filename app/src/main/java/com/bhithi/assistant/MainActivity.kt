@@ -101,7 +101,7 @@ class BhiThiFloatingService : Service() {
     private fun startPersistentNotification() {
         val channelId = "bhithi_live_channel"
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val channel = NotificationChannel(channelId, "Bhi Thi Shortcut", NotificationManager.IMPORTANCE_LOW)
+        val channel = NotificationChannel(channelId, "Bi Thi Shortcut", NotificationManager.IMPORTANCE_LOW)
         nm.createNotificationChannel(channel)
 
         val openIntent = Intent(this, MainActivity::class.java).apply {
@@ -113,7 +113,7 @@ class BhiThiFloatingService : Service() {
         )
 
         val notif = NotificationCompat.Builder(this, channelId)
-            .setContentTitle("Bhi Thi চালু আছে")
+            .setContentTitle("Bi Thi চালু আছে")
             .setContentText("কথা বলতে এখানে বা ফ্লোটিং বাটনে ট্যাপ করুন")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setOngoing(true)
@@ -233,9 +233,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         if (getApiKey().isEmpty()) {
-            addBubble("স্বাগতম! আমি Bhi Thi। শুরু করতে ⚙️ সেটিংস বাটনে চাপ দিয়ে আপনার Gemini API Key সেভ করুন।", false)
+            addBubble("স্বাগতম! আমি Bi Thi। শুরু করতে ⚙️ সেটিংস বাটনে চাপ দিয়ে আপনার Gemini API Key সেভ করুন।", false)
         } else {
-            addBubble("হ্যালো! আমি Bhi Thi। কথা বলতে '📞 লাইভ' বা '🎤' চাপুন।", false)
+            addBubble("হ্যালো! আমি Bi Thi। কথা বলতে '📞 লাইভ' বা '🎤' চাপুন।", false)
         }
 
         handleIncomingIntent(intent)
@@ -272,7 +272,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val title = TextView(this).apply {
-            text = "Bhi Thi"
+            text = "Bi Thi"
             textSize = 20f
             setTextColor(Color.WHITE)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
@@ -500,7 +500,7 @@ class MainActivity : AppCompatActivity() {
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, "bn-BD")
-                putExtra(RecognizerIntent.EXTRA_PROMPT, "Bhi Thi শুনছে, বলুন...")
+                putExtra(RecognizerIntent.EXTRA_PROMPT, "Bi Thi শুনছে, বলুন...")
             }
             voiceFallbackLauncher.launch(intent)
         } catch (_: Exception) {
@@ -551,7 +551,7 @@ class MainActivity : AppCompatActivity() {
         if (history.size > 10) history.removeAt(0)
 
         val sysPrompt = """
-            তোমার নাম Bhi Thi (ভীথি)। তুমি ব্যবহারকারীর ব্যক্তিগত অ্যান্ড্রয়েড AI অ্যাসিস্ট্যান্ট।
+            তোমার নাম Bi Thi (বি থি)। তুমি ব্যবহারকারীর ব্যক্তিগত অ্যান্ড্রয়েড AI অ্যাসিস্ট্যান্ট।
             সবসময় বাংলায় সংক্ষিপ্ত, আন্তরিক ও সরাসরি উত্তর দেবে (যেহেতু তোমার উত্তর কথায় পড়ে শোনানো হয়, তাই ছোট ও সহজ বাক্যে বলবে)।
             ব্যবহারকারী যদি ফোনের কোনো কাজ করতে বলে, তবে সংক্ষিপ্ত উত্তরের একদম শেষে নিচের ফরম্যাটে একটি JSON কমান্ড দেবে:
             - সাধারণ কল করতে: <cmd>{"action":"call","target":"কন্টাক্টের নাম বা নম্বর"}</cmd>
@@ -632,7 +632,7 @@ class MainActivity : AppCompatActivity() {
                 "set_alarm" -> {
                     val hour = obj.optInt("hour", 7)
                     val min = obj.optInt("minute", 0)
-                    val label = obj.optString("label", "Bhi Thi Alarm")
+                    val label = obj.optString("label", "Bi Thi Alarm")
                     val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
                         putExtra(AlarmClock.EXTRA_HOUR, hour)
                         putExtra(AlarmClock.EXTRA_MINUTES, min)
@@ -778,7 +778,7 @@ class MainActivity : AppCompatActivity() {
             text = if (isFloatingOn) "🟢 ফ্লোটিং শর্টকাট বাটন: বন্ধ করুন" else "🟢 ফ্লোটিং শর্টকাট বাটন: চালু করুন"
             setOnClickListener {
                 if (!Settings.canDrawOverlays(this@MainActivity)) {
-                    Toast.makeText(this@MainActivity, "Bhi Thi-এর Display over other apps চালু করুন", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this@MainActivity, "Bi Thi-এর Display over other apps চালু করুন", Toast.LENGTH_LONG).show()
                     startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
                 } else {
                     val next = !prefs.getBoolean("floating_on", false)
@@ -820,7 +820,7 @@ class MainActivity : AppCompatActivity() {
         layout.addView(ttsBtn)
 
         AlertDialog.Builder(this)
-            .setTitle("Bhi Thi সেটিংস")
+            .setTitle("Bi Thi সেটিংস")
             .setView(layout)
             .setPositiveButton("সেভ করুন") { _, _ ->
                 prefs.edit().putString("api_key", keyInput.text.toString().trim()).apply()
