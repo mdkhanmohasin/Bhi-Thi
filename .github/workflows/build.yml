@@ -10,6 +10,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+      - name: Prepare App Icon
+        run: |
+          mkdir -p app/src/main/res/drawable
+          python3 -c "import PIL" 2>/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq python3-pil)
+          python3 - << 'EOF'
+          import glob
+          from PIL import Image
+          imgs = [f for f in glob.glob("*.*") if f.lower().endswith((".jpg", ".jpeg", ".png", ".webp"))]
+          out = "app/src/main/res/drawable/bithi_icon.png"
+          if imgs:
+              im = Image.open(imgs[0]).convert("RGBA")
+              w, h = im.size
+              m = min(w, h)
+              left = (w - m) // 2
+              top = max(0, min(h - m, (h - m) // 4))
+              im.crop((left, top, left + m, top + m)).resize((512, 512)).save(out, "PNG")
+          else:
+              Image.new("RGBA", (512, 512), (37, 99, 235, 255)).save(out, "PNG")
+          EOF
       - uses: actions/setup-java@v5
         with:
           java-version: '17'
